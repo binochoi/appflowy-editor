@@ -173,7 +173,13 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     // is empty while a syllable is being built. Leave Backspace and Enter to
     // the IME then. Handling them here hid the key from the IME, which then
     // replaced the wrong character with the old syllable.
+    // Keys with Cmd, Ctrl or Alt are shortcuts (e.g. Cmd+Enter checks a todo)
+    // and stay with the editor.
+    final keys = HardwareKeyboard.instance;
     if (textInputService.hangulTyping &&
+        !keys.isControlPressed &&
+        !keys.isMetaPressed &&
+        !keys.isAltPressed &&
         (event.logicalKey == LogicalKeyboardKey.backspace ||
             event.logicalKey == LogicalKeyboardKey.enter)) {
       return KeyEventResult.skipRemainingHandlers;
