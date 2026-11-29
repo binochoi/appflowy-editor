@@ -182,9 +182,26 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
             currentTextEditingValue = oldValue;
             _textInputConnection?.setEditingState(oldValue!);
           }
+          _restoreWhitespace();
         });
       },
     );
+  }
+
+  // Backspace at the start of an empty line deletes the leading whitespace
+  // and the editor has nothing to change, so it is not sent again. Put it
+  // back now: putting it back later, while an IME composes, breaks the
+  // composition (e.g. a Korean consonant is left on its own).
+  void _restoreWhitespace() {
+    final value = currentTextEditingValue;
+    if (value == null ||
+        value.text.startsWith(_whitespace) ||
+        !value.composing.isCollapsed) {
+      return;
+    }
+    final fixed = value.format();
+    currentTextEditingValue = fixed;
+    _textInputConnection?.setEditingState(fixed);
   }
 
   void _enqueue(Future<void> Function() task) {
