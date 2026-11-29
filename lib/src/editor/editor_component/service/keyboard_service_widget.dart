@@ -368,8 +368,21 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
     }
   }
 
+  // The space bar on the iPhone moved the caret past the current block.
+  // Sideways it goes on like the left and right arrows, otherwise like the
+  // up and down arrows.
+  void _onEdge(bool up, bool side) {
+    final selection = editorState.selection;
+    if (selection == null || !selection.isCollapsed) return;
+    final command = up
+        ? (side ? moveCursorLeftCommand : moveCursorUpCommand)
+        : (side ? moveCursorRightCommand : moveCursorDownCommand);
+    command.execute(editorState);
+  }
+
   NonDeltaTextInputService buildTextInputService() {
     return NonDeltaTextInputService(
+      onEdge: _onEdge,
       onInsert: (insertion) async {
         for (final interceptor in interceptors) {
           final result = await interceptor.interceptInsert(

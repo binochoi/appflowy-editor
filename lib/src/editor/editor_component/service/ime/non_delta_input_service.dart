@@ -5,6 +5,7 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 // string from flutter callback
@@ -19,7 +20,32 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     required super.onPerformAction,
     super.contentInsertionConfiguration,
     super.onFloatingCursor,
+    this.onEdge,
   });
+
+  /// Safari on the iPhone moves the caret with the space bar inside the hidden
+  /// text field, which only holds the current block. A line of spaces is kept
+  /// above and below the text there. When the caret walks into one of them,
+  /// this is called with `up` for the line above, and `side` when it went
+  /// sideways off the start or end of the text rather than up or down.
+  final void Function(bool up, bool side)? onEdge;
+
+  bool get _edges => kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  // A long line, so moving up or down lands somewhere inside it, while moving
+  // sideways stops at its end next to the text.
+  static final String _edge = ' ' * 80;
+  static int get _pad => _edge.length + 1;
+
+  TextEditingValue _wrap(TextEditingValue value) {
+    if (!_edges) return value;
+    return TextEditingValue(
+      text: '$_edge\n${value.text}\n$_edge',
+      selection: value.selection >> _pad,
+      composing:
+          value.composing.isValid ? value.composing >> _pad : value.composing,
+    );
+  }
 
   @override
   TextRange? composingTextRange;
@@ -118,7 +144,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     Debounce.cancel(debounceKey);
 
     _textInputConnection!
-      ..setEditingState(formattedValue)
+      ..setEditingState(_wrap(formattedValue))
       ..show();
 
     currentTextEditingValue = formattedValue;
@@ -130,6 +156,12 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   @override
   void updateEditingValue(TextEditingValue value) {
+    if (_edges) {
+      final inner = _unwrap(value);
+      if (inner == null) return;
+      value = inner;
+    }
+
     // Compensate for a Flutter Windows behavior change: during IME composition
     // (e.g. Korean / other CJK), the engine reports the caret collapsed at the
     // START (left edge) of the composing region. The downstream insert/replace
@@ -169,10 +201,48 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
           final willApply = await apply(deltas);
           if (!willApply) {
             currentTextEditingValue = oldValue;
-            _textInputConnection?.setEditingState(oldValue!);
+            _textInputConnection?.setEditingState(_wrap(oldValue!));
           }
         });
       },
+    );
+  }
+
+  // Takes the lines of spaces off the value from Safari. Returns null when
+  // the caret walked into one of them; the editor moves to the next block then.
+  TextEditingValue? _unwrap(TextEditingValue value) {
+    final text = value.text;
+    final current = currentTextEditingValue;
+    final end = text.length - _pad;
+    if (end < _pad ||
+        !text.startsWith('$_edge\n') ||
+        !text.endsWith('\n$_edge')) {
+      // The lines were edited away; put them back.
+      if (current != null) {
+        _textInputConnection?.setEditingState(_wrap(current));
+      }
+      return null;
+    }
+    final at = value.selection;
+    final offset = at.baseOffset;
+    // The space in front of the text (see format) counts as the start too.
+    if (at.isCollapsed && (offset < _pad + _len || offset > end)) {
+      final up = offset < _pad + _len;
+      final side = up ? offset >= _edge.length : offset == end + 1;
+      onEdge?.call(up, side);
+      // Nothing to move to (first or last block): put the caret back.
+      Future.microtask(() {
+        if (identical(currentTextEditingValue, current) && current != null) {
+          _textInputConnection?.setEditingState(_wrap(current));
+        }
+      });
+      return null;
+    }
+    return TextEditingValue(
+      text: text.substring(_pad, end),
+      selection: at << _pad,
+      composing:
+          value.composing.isValid ? value.composing << _pad : value.composing,
     );
   }
 
