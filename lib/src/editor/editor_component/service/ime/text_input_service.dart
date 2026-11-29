@@ -24,6 +24,12 @@ abstract class TextInputService {
 
   TextRange? get composingTextRange;
 
+  /// Whether the IME just put Korean text before the caret.
+  ///
+  /// Safari sends no composition events for Korean, so [composingTextRange]
+  /// stays empty while a syllable is still being built.
+  bool get hangulTyping => false;
+
   bool get attached;
 
   void clearComposingTextRange();

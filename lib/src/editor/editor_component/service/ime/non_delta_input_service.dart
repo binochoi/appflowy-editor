@@ -5,6 +5,7 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_diff.dart';
 import 'package:appflowy_editor/src/editor/editor_component/service/ime/text_input_service.dart';
 import 'package:appflowy_editor/src/editor/util/platform_extension.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 // string from flutter callback
@@ -51,6 +52,11 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   // A handler that never finishes must not block typing forever.
   static const Duration _maxWait = Duration(seconds: 1);
+
+  bool _hangul = false;
+
+  @override
+  bool get hangulTyping => kIsWeb && _hangul;
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
   bool _isFloatingCursorVisible = false;
@@ -120,6 +126,8 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     _textInputConnection!
       ..setEditingState(formattedValue)
       ..show();
+    // The IME starts over after its text is replaced.
+    _hangul = false;
 
     currentTextEditingValue = formattedValue;
 
@@ -153,6 +161,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
       return;
     }
+
+    _hangul = value.text != currentTextEditingValue?.text &&
+        _isHangulBeforeCaret(value);
 
     final deltas = getTextEditingDeltas(currentTextEditingValue, value);
     // On mobile, the IME will send a lot of updateEditingValue events, so we
@@ -335,6 +346,17 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     return value;
+  }
+
+  bool _isHangulBeforeCaret(TextEditingValue value) {
+    final offset = value.selection.baseOffset;
+    if (!value.selection.isCollapsed || offset < 1) {
+      return false;
+    }
+    final c = value.text.codeUnitAt(offset - 1);
+    return (c >= 0x1100 && c <= 0x11FF) || // jamo
+        (c >= 0x3130 && c <= 0x318F) || // compatibility jamo
+        (c >= 0xAC00 && c <= 0xD7A3); // syllables
   }
 
   void _updateComposing(TextEditingDelta delta) {

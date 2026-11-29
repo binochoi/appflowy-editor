@@ -169,6 +169,16 @@ class KeyboardServiceWidgetState extends State<KeyboardServiceWidget>
       return KeyEventResult.ignored;
     }
 
+    // Safari sends no composition events for Korean, so the composing range
+    // is empty while a syllable is being built. Leave Backspace and Enter to
+    // the IME then. Handling them here hid the key from the IME, which then
+    // replaced the wrong character with the old syllable.
+    if (textInputService.hangulTyping &&
+        (event.logicalKey == LogicalKeyboardKey.backspace ||
+            event.logicalKey == LogicalKeyboardKey.enter)) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
+
     if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
         !enableIMEShortcuts) {
       if (textInputService.composingTextRange != TextRange.empty) {
