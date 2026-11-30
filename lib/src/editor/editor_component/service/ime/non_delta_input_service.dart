@@ -24,27 +24,46 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
   });
 
   /// Safari on the iPhone moves the caret with the space bar inside the hidden
-  /// text field, which only holds the current block. A line of spaces is kept
-  /// above and below the text there. When the caret walks into one of them,
-  /// this is called with `up` for the line above, and `side` when it went
-  /// sideways off the start or end of the text rather than up or down.
-  final void Function(bool up, bool side)? onEdge;
+  /// text field, which only holds the current block. Empty lines are kept
+  /// above and below the text there. This is called once for each line the
+  /// caret walks up (`up`) or down into them.
+  final void Function(bool up)? onEdge;
 
   bool get _edges => kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-  // A long line, so moving up or down lands somewhere inside it, while moving
-  // sideways stops at its end next to the text.
-  static final String _edge = ' ' * 80;
-  static int get _pad => _edge.length + 1;
+  static const int _lines = 50; // empty lines above and below the text
+
+  // Safari moves the caret to wherever the finger points in the field, and
+  // starts from where the caret was when the field last moved. So the field
+  // is put once, where the caret is when the keyboard comes up, and never
+  // moves after that. When the caret walks into an empty line, the text of
+  // the new block is put on that line instead. [_shift] is how many lines the
+  // text sits below (+) or above (-) the middle. It goes back to the middle
+  // once the user types.
+  int _shift = 0;
+  int _sentShift = 0;
+  bool _typed = false; // typed with the text off the middle, not composing
+  bool _placed = false;
+
+  String get _top => '\n' * (_lines + _shift);
+  String get _bottom => '\n' * (_lines - _shift);
 
   TextEditingValue _wrap(TextEditingValue value) {
     if (!_edges) return value;
+    final pad = _top.length;
     return TextEditingValue(
-      text: '$_edge\n${value.text}\n$_edge',
-      selection: value.selection >> _pad,
+      text: '$_top${value.text}$_bottom',
+      selection: value.selection >> pad,
       composing:
-          value.composing.isValid ? value.composing >> _pad : value.composing,
+          value.composing.isValid ? value.composing >> pad : value.composing,
     );
+  }
+
+  void _send() {
+    final value = currentTextEditingValue;
+    if (value == null) return;
+    _sentShift = _shift;
+    _textInputConnection?.setEditingState(_wrap(value));
   }
 
   @override
@@ -129,7 +148,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     }
 
     if (!formattedValue.isValid() ||
-        currentTextEditingValue == formattedValue) {
+        (currentTextEditingValue == formattedValue && _sentShift == _shift)) {
       return;
     }
 
@@ -143,6 +162,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
     Debounce.cancel(debounceKey);
 
+    _sentShift = _shift;
     _textInputConnection!
       ..setEditingState(_wrap(formattedValue))
       ..show();
@@ -159,6 +179,14 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     if (_edges) {
       final inner = _unwrap(value);
       if (inner == null) return;
+      // Not while composing (e.g. Korean): setting the text breaks it. The
+      // space bar also ends composing, so that must not count either.
+      final composing = inner.composing;
+      if (_shift != 0 &&
+          inner.text != currentTextEditingValue?.text &&
+          !(composing.isValid && !composing.isCollapsed)) {
+        _typed = true;
+      }
       value = inner;
     }
 
@@ -201,6 +229,7 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
           final willApply = await apply(deltas);
           if (!willApply) {
             currentTextEditingValue = oldValue;
+            _sentShift = _shift;
             _textInputConnection?.setEditingState(_wrap(oldValue!));
           }
         });
@@ -208,41 +237,46 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     );
   }
 
-  // Takes the lines of spaces off the value from Safari. Returns null when
-  // the caret walked into one of them; the editor moves to the next block then.
+  // Takes the empty lines off the value from Safari. Returns null when
+  // the caret walked into them; the editor moves up or down then.
   TextEditingValue? _unwrap(TextEditingValue value) {
     final text = value.text;
-    final current = currentTextEditingValue;
-    final end = text.length - _pad;
-    if (end < _pad ||
-        !text.startsWith('$_edge\n') ||
-        !text.endsWith('\n$_edge')) {
+    final top = _top;
+    final bottom = _bottom;
+    final pad = top.length;
+    final end = text.length - bottom.length;
+    if (end < pad || !text.startsWith(top) || !text.endsWith(bottom)) {
       // The lines were edited away; put them back.
-      if (current != null) {
-        _textInputConnection?.setEditingState(_wrap(current));
-      }
+      _send();
       return null;
     }
     final at = value.selection;
     final offset = at.baseOffset;
-    // The space in front of the text (see format) counts as the start too.
-    if (at.isCollapsed && (offset < _pad + _len || offset > end)) {
-      final up = offset < _pad + _len;
-      final side = up ? offset >= _edge.length : offset == end + 1;
-      onEdge?.call(up, side);
-      // Nothing to move to (first or last block): put the caret back.
-      Future.microtask(() {
-        if (identical(currentTextEditingValue, current) && current != null) {
-          _textInputConnection?.setEditingState(_wrap(current));
-        }
-      });
+    if (at.isCollapsed && (offset < pad || offset > end)) {
+      // How many lines the caret went above (-) or below (+) the text.
+      final row = offset < pad ? offset - (_lines + _shift) : offset - end;
+      // Safari also puts the caret on the line above when it goes right past
+      // the end of the text. So the lines right next to the text do nothing,
+      // and it takes two lines to move one.
+      final move = row ~/ 2;
+      for (var i = 0; i < move.abs(); i++) {
+        _shift += move.sign * 2;
+        onEdge?.call(move < 0);
+      }
+      // Put the caret back on the text.
+      _send();
       return null;
     }
+    // Before the space in front of the text (see format) is its start.
+    var selection = at << pad;
+    if (selection.isCollapsed && selection.baseOffset < _len) {
+      selection = const TextSelection.collapsed(offset: _len);
+    }
     return TextEditingValue(
-      text: text.substring(_pad, end),
-      selection: at << _pad,
+      text: text.substring(pad, end),
+      selection: selection,
       composing:
-          value.composing.isValid ? value.composing << _pad : value.composing,
+          value.composing.isValid ? value.composing << pad : value.composing,
     );
   }
 
@@ -263,6 +297,8 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   @override
   void close() {
+    _shift = _sentShift = 0;
+    _typed = _placed = false;
     keepEditorFocusNotifier.reset();
     currentTextEditingValue = null;
     composingTextRange = null;
@@ -272,6 +308,34 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   @override
   void updateCaretPosition(Size size, Matrix4 transform, Rect rect) {
+    if (_edges) {
+      if (_typed) {
+        _typed = false;
+        _shift = 0;
+        _send();
+      }
+      if (_placed) return;
+      _placed = true;
+      // Make the field tall enough to show all the empty lines, so it
+      // never scrolls under the finger. Two lines in it are about as tall as
+      // a line in the editor, so the caret goes one line for each line the
+      // finger goes. A fixed height keeps lines with other letters (e.g.
+      // Korean) from being taller than the others.
+      final height = rect.height > 0 ? rect.height : 20.0;
+      final line = height * 0.75;
+      final lift = line * _lines;
+      _textInputConnection?.updateStyle(
+        TextInputStyle(
+          fontSize: height / 1.2,
+          lineHeight: line,
+          textDirection: TextDirection.ltr,
+          textAlign: TextAlign.left,
+        ),
+      );
+      size = Size(size.width, size.height + lift * 2);
+      transform = transform.clone()..translateByDouble(0, -lift, 0, 1);
+      rect = rect.translate(0, lift);
+    }
     _textInputConnection
       ?..setEditableSizeAndTransform(size, transform)
       ..setCaretRect(rect)
